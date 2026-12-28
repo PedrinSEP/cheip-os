@@ -1,0 +1,50 @@
+name: Begonia Shell aarch64 Skia (GLES) build
+
+on:
+  push:
+    branches: [feat/begonia-shell]
+    paths: [".github/workflows/begonia-shell-skia.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-aarch64-skia:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      CHEIP_ARCH: aarch64
+    steps:
+      - uses: actions/checkout@v4
+      - name: Alpine edge aarch64 sysroot
+        run: sh scripts/cross-sysroot.sh "$PWD/sysroot"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: v2-u2404
+          workspaces: shell
+          shared-key: aarch64-begonia-skia
+          cache-on-failure: true
+      - name: Build cheip-shell-aarch64-skia
+        env:
+          CHEIP_FEATURES: device-skia
+        run: |
+          sh scripts/cross-shell.sh sysroot cheip-shell-aarch64-skia
+          sha256sum cheip-shell-aarch64-skia > cheip-shell-aarch64-skia.sha256
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cheip-shell-aarch64-skia
+          path: |
+            cheip-shell-aarch64-skia
+            cheip-shell-aarch64-skia.sha256
+          retention-days: 7
+      - name: Publish prerelease (begonia-shell-dev)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release view begonia-shell-dev >/dev/null 2>&1 || gh release create begonia-shell-dev --prerelease --title "Begonia custom cheip-shell" --notes "Custom aarch64 cheip-shell builds for xiaomi-begonia." --target feat/begonia-shell
+          gh release upload begonia-shell-dev cheip-shell-aarch64-skia cheip-shell-aarch64-skia.sha256 --clobber
