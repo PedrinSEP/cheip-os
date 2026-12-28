@@ -18,7 +18,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Alpine edge aarch64 sysroot
-        run: sh scripts/cross-sysroot.sh "$PWD/sysroot"
+        run: |
+          sh scripts/cross-sysroot.sh "$PWD/sysroot"
+          sudo apt-get install -y -qq clang-20 lld-20 llvm-20 || sudo apt-get install -y -qq clang-19 lld-19 llvm-19
+          CLANG_BIN=$(command -v clang-20 || command -v clang-19)
+          echo "Using host compiler: $CLANG_BIN ($($CLANG_BIN --version | head -1))"
+          echo "CLANG_BIN=$CLANG_BIN" >> "$GITHUB_ENV"
+          echo "CLANGXX_BIN=${CLANG_BIN/clang/clang++}" >> "$GITHUB_ENV"
+          echo "AR_BIN=$(command -v llvm-ar-20 || command -v llvm-ar-19 || command -v llvm-ar)" >> "$GITHUB_ENV"
+          echo "LD_VER=$(echo "$CLANG_BIN" | grep -oE '[0-9]+$' || true)" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-unknown-linux-musl
@@ -34,19 +42,19 @@ jobs:
           SYSROOT=$(readlink -f "$PWD/sysroot")
           T=aarch64-alpine-linux-musl
           CXXINC=$(ls -d "$SYSROOT/usr/include/c++/"[0-9]* | head -1)
-          echo "Using sysroot=$SYSROOT cxxinc=$CXXINC"
+          echo "Using sysroot=$SYSROOT cxxinc=$CXXINC clang=$CLANG_BIN"
 
           cat > /tmp/cc-aarch64 <<EOF
           #!/bin/sh
           for a do shift; case "\$a" in --target=*|-march=*|-mcpu=*|-I/usr/include/freetype2) ;; *) set -- "\$@" "\$a" ;; esac; done
-          exec clang --target=$T --sysroot=$SYSROOT -mcpu=cortex-a55 -fuse-ld=lld "\$@"
+          exec $CLANG_BIN --target=$T --sysroot=$SYSROOT -mcpu=cortex-a55 -fuse-ld=lld${LD_VER:+-$LD_VER} "\$@"
           EOF
           chmod +x /tmp/cc-aarch64
 
           cat > /tmp/cxx-aarch64 <<EOF
           #!/bin/sh
           for a do shift; case "\$a" in --target=*|-march=*|-mcpu=*|-I/usr/include/c++*|-I/usr/include/freetype2) ;; *) set -- "\$@" "\$a" ;; esac; done
-          exec clang++ --target=$T --sysroot=$SYSROOT -mcpu=cortex-a55 -Wno-invalid-constexpr -fuse-ld=lld "\$@"
+          exec $CLANGXX_BIN --target=$T --sysroot=$SYSROOT -mcpu=cortex-a55 -Wno-invalid-constexpr -fuse-ld=lld${LD_VER:+-$LD_VER} "\$@"
           EOF
           chmod +x /tmp/cxx-aarch64
 
@@ -54,7 +62,7 @@ jobs:
           export CLANGCXX=/tmp/cxx-aarch64
           export CC_aarch64_unknown_linux_musl=/tmp/cc-aarch64
           export CXX_aarch64_unknown_linux_musl=/tmp/cxx-aarch64
-          export AR_aarch64_unknown_linux_musl=llvm-ar
+          export AR_aarch64_unknown_linux_musl="$AR_BIN"
           export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=/tmp/cc-aarch64
           export RUSTFLAGS="-C target-feature=-crt-static -C target-cpu=cortex-a55"
           export CARGO_PROFILE_RELEASE_STRIP=false
