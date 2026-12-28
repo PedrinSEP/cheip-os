@@ -2,13 +2,33 @@
 # Redmi Note 8 Pro (xiaomi-begonia / MT6785) wrapper for cheip-helper:
 # - Prevents Lumia /boot/DTB/EFIESP touches and OpenRC (rc-service/rc-update) calls
 # - Prevents SDM845/Qualcomm remoteproc/qmicli/carrier-specific actions
-# - Avoids capping MT6785 CPUs to Lumia Cortex-A7 clocks or overriding Begonia audio helpers
+# - Implements systemd-safe zram and MT6785-safe CPU/GPU perf/saver/ui controls
+# - Keeps Begonia audio stack (PipeWire + begonia-mic-init / begonia-jackd) untouched
 # - Uses systemd power management and Waydroid arm64 container service
 #
 # Credits & License (GPL-3.0-or-later):
 # - Upstream Cheip OS by Cheip Studio: https://github.com/cheipstudio-cmyk/cheip-os
 # - Adapted from devices/xiaomi-beryllium/files/cheip-helper-beryllium by sabbirbbs
 set -eu
+
+pol_share() {
+	dir=$1
+	pct=$2
+	floor=$3
+	fr=$(tr ' ' '\n' < "$dir/scaling_available_frequencies" 2>/dev/null | grep -E '^[0-9]+$' | sort -n)
+	if [ -z "$fr" ]; then
+		echo "$floor"
+		return
+	fi
+	mx=$(printf '%s\n' "$fr" | tail -n 1)
+	lim=$((mx * pct / 100))
+	best=$(printf '%s\n' "$fr" | head -n 1)
+	for f in $fr; do
+		[ "$f" -le "$lim" ] && best=$f
+	done
+	[ "$best" -lt "$floor" ] && best=$floor
+	echo "$best"
+}
 
 case "${1:-}" in
 	power)
@@ -22,18 +42,187 @@ case "${1:-}" in
 		echo "Use postmarketOS apk upgrade on xiaomi-begonia (Lumia OTA skipped)"
 		exit 0
 		;;
-	deepsleep|gpu-overclock|windows|zram|browser|saver|i2cscan|overclock|perf|boost)
+	channel)
+		# Never rewrite /etc/apk/repositories with Lumia OTA channels on xiaomi-begonia
+		echo "Update channel switching skipped on xiaomi-begonia (use postmarketOS apk)"
+		exit 0
+		;;
+	deepsleep|gpu-overclock|windows|browser|i2cscan|overclock|boost)
 		echo "Handled natively on xiaomi-begonia: $1"
 		exit 0
 		;;
-	cpu-apply)
+	zram)
+		# Systemd-safe compressed RAM swap in MB (0 = off, >0 = configure /dev/zram0)
+		total=$(printf '%s' "${2:-}" | tr -cd 0-9)
+		[ -n "$total" ] || { echo "usage: zram MB" >&2; exit 2; }
+		cap=$(awk '/MemTotal/ {print int(($2 / 1024 + 1023) / 1024) * 1024}' /proc/meminfo 2>/dev/null || echo 6144)
+		case "$cap" in ''|*[!0-9]*) cap=6144 ;; esac
+		[ "$cap" -ge 1024 ] || cap=1024
+		[ "$cap" -le 8192 ] || cap=8192
+		[ "$total" -le "$cap" ] || total=$cap
+		mb=$total
+
+		modprobe zram num_devices=1 2>/dev/null || true
+		[ -d /sys/block/zram0 ] || { echo "zram: /sys/block/zram0 not available" >&2; exit 1; }
+
+		if grep -q '^/dev/zram0 ' /proc/swaps 2>/dev/null; then
+			swapoff /dev/zram0 2>/dev/null || { sleep 2; swapoff /dev/zram0 2>/dev/null; } || {
+				echo "zram: /dev/zram0 is busy (swapoff failed)" >&2
+				exit 1
+			}
+		fi
+
+		echo 1 > /sys/block/zram0/reset 2>/dev/null || true
+		if [ "$mb" -gt 0 ]; then
+			for a in lz4 lzo-rle zstd lzo; do
+				echo "$a" > /sys/block/zram0/comp_algorithm 2>/dev/null && break
+			done
+			echo "${mb}M" > /sys/block/zram0/disksize
+			mkswap /dev/zram0 >/dev/null
+			swapon -p 100 /dev/zram0
+		fi
 		mkdir -p /var/lib/cheip
+		echo "$mb" > /var/lib/cheip/zram
+		exit 0
+		;;
+	perf)
+		case "${2:-}" in ''|*[!0-9]*) echo "usage: perf <kHz>" >&2; exit 2 ;; esac
+		[ "$2" -ge 300000 ] && [ "$2" -le 3000000 ] || { echo "perf: out of range" >&2; exit 2; }
+		mkdir -p /var/lib/cheip
+		echo "$2" > /var/lib/cheip/perf
+		exec "$0" cpu-apply
+		;;
+	saver)
+		mkdir -p /var/lib/cheip
+		case "${2:-}" in
+			on) touch /var/lib/cheip/saver ;;
+			off) rm -f /var/lib/cheip/saver ;;
+			*) echo "usage: saver on|off" >&2; exit 2 ;;
+		esac
+		exec "$0" cpu-apply
+		;;
+	cpu-apply)
+		# MT6785-safe CPU/GPU frequency & hotplug policy
+		mkdir -p /var/lib/cheip
+		P0=/sys/devices/system/cpu/cpufreq/policy0
+		P6=/sys/devices/system/cpu/cpufreq/policy6
+		GPU=/sys/class/devfreq/13040000.gpu
+		FLOOR0=500000
+		FLOOR6=774000
+		GPU_FLOOR=270000000
+
+		p=$(cat /var/lib/cheip/perf 2>/dev/null || true)
+		top0=$(cat "$P0/cpuinfo_max_freq" 2>/dev/null || echo 2000000)
+		case "$top0" in ''|*[!0-9]*) top0=2000000 ;; esac
+
+		share=""
+		case "$p" in
+			low) share=67 ;;
+			medium) share=92 ;;
+			''|*[!0-9]*) share="" ;;
+			*)
+				share=$((p * 100 / top0))
+				[ "$share" -gt 100 ] && share=100
+				[ "$share" -lt 1 ] && share=1
+				;;
+		esac
+
+		cores=on
+		if [ -e /var/lib/cheip/saver ]; then
+			cores=off
+			share=67
+		fi
+		if [ -e /run/cheip-screen-off ]; then
+			cores=off
+			share=51
+		fi
+
+		# NEVER offline cpu6/cpu7 via sysfs hotplug on MT6785 kernel 6.16.4:
+		# offlining/onlining Cortex-A76 cores triggers an RCU stall (ncpus=7) and watchdog reboot!
+		# Keep all 8 cores online and throttle via scaling_max_freq + GPU max_freq instead.
+		for c in 6 7; do
+			f="/sys/devices/system/cpu/cpu${c}/online"
+			if [ -w "$f" ] && [ "$(cat "$f" 2>/dev/null || echo 1)" = "0" ]; then
+				echo 1 > "$f" 2>/dev/null || true
+			fi
+		done
+
+		ncpu=0
+		on=0
+		for d in /sys/devices/system/cpu/cpu[0-9]*; do
+			[ -d "$d" ] || continue
+			ncpu=$((ncpu + 1))
+			if [ ! -e "$d/online" ] || [ "$(cat "$d/online" 2>/dev/null || echo 1)" = "1" ]; then
+				on=$((on + 1))
+			fi
+		done
+
+		# LITTLE cluster (policy0)
+		max0=$top0
+		if [ -d "$P0" ]; then
+			[ -w "$P0/scaling_min_freq" ] && echo "$FLOOR0" > "$P0/scaling_min_freq" 2>/dev/null || true
+			if [ -n "$share" ]; then
+				max0=$(pol_share "$P0" "$share" "$FLOOR0")
+			fi
+			[ "$max0" -gt "$top0" ] && max0=$top0
+			[ "$max0" -lt "$FLOOR0" ] && max0=$FLOOR0
+			[ -w "$P0/scaling_max_freq" ] && echo "$max0" > "$P0/scaling_max_freq" 2>/dev/null || true
+			[ -w "$P0/schedutil/rate_limit_us" ] && echo 2000 > "$P0/schedutil/rate_limit_us" 2>/dev/null || true
+		fi
+
+		# Big cluster (policy6): always kept online; capped at FLOOR6 when screen-off/saver
+		if [ -d "$P6" ]; then
+			top6=$(cat "$P6/cpuinfo_max_freq" 2>/dev/null || echo 2050000)
+			case "$top6" in ''|*[!0-9]*) top6=2050000 ;; esac
+			[ -w "$P6/scaling_min_freq" ] && echo "$FLOOR6" > "$P6/scaling_min_freq" 2>/dev/null || true
+			max6=$top6
+			if [ "$cores" = off ]; then
+				max6=$FLOOR6
+			elif [ -n "$share" ]; then
+				max6=$(pol_share "$P6" "$share" "$FLOOR6")
+			fi
+			[ "$max6" -gt "$top6" ] && max6=$top6
+			[ "$max6" -lt "$FLOOR6" ] && max6=$FLOOR6
+			[ -w "$P6/scaling_max_freq" ] && echo "$max6" > "$P6/scaling_max_freq" 2>/dev/null || true
+			[ -w "$P6/schedutil/rate_limit_us" ] && echo 2000 > "$P6/schedutil/rate_limit_us" 2>/dev/null || true
+		fi
+
+		# Mali-G76 GPU (13040000.gpu)
+		if [ -d "$GPU" ]; then
+			[ -w "$GPU/min_freq" ] && echo "$GPU_FLOOR" > "$GPU/min_freq" 2>/dev/null || true
+			fr=$(tr ' ' '\n' < "$GPU/available_frequencies" 2>/dev/null | grep -E '^[0-9]+$' | sort -n)
+			if [ -n "$fr" ]; then
+				if [ -e /run/cheip-screen-off ]; then
+					g=$(printf '%s\n' "$fr" | head -n 1)
+				elif [ "$cores" = off ]; then
+					g=$(printf '%s\n' "$fr" | sed -n 2p)
+					[ -n "$g" ] || g=$(printf '%s\n' "$fr" | head -n 1)
+				else
+					g=$(printf '%s\n' "$fr" | tail -n 1)
+				fi
+				[ "$g" -lt "$GPU_FLOOR" ] && g=$GPU_FLOOR
+				[ -w "$GPU/max_freq" ] && echo "$g" > "$GPU/max_freq" 2>/dev/null || true
+			fi
+		fi
+
+		printf '%s %s %s\n' "$on" "$ncpu" "$max0" > /run/cheip-cpu-now
+		chmod 644 /run/cheip-cpu-now 2>/dev/null || true
 		exit 0
 		;;
 	ui)
 		case "${2:-}" in
-			on) rm -f /run/cheip-screen-off ;;
-			off) touch /run/cheip-screen-off ;;
+			on)
+				was_off=0
+				[ -e /run/cheip-screen-off ] && was_off=1
+				rm -f /run/cheip-screen-off
+				[ "$was_off" = 1 ] && exec "$0" cpu-apply
+				;;
+			off)
+				was_off=1
+				[ -e /run/cheip-screen-off ] || was_off=0
+				touch /run/cheip-screen-off
+				[ "$was_off" = 0 ] && exec "$0" cpu-apply
+				;;
 			*) echo "usage: ui on|off" >&2; exit 2 ;;
 		esac
 		exit 0
@@ -95,8 +284,21 @@ case "${1:-}" in
 				C=/var/lib/waydroid/waydroid.cfg
 				if [ -f "$C" ] && ! grep -q '^persist.waydroid.multi_windows' "$C"; then
 					grep -q '^\[properties\]' "$C" || printf '\n[properties]\n' >> "$C"
-					sed -i '/^\[properties\]/a persist.waydroid.multi_windows = true' "$C"
+					sed -i '/^\[properties\]/a persist.waydroid.multi_windows = false' "$C"
 					waydroid upgrade --offline >/dev/null 2>&1 || true
+				fi
+				# Bind-mount shared user folders into Waydroid media storage (no ro.config.low_ram on 6 GB Begonia)
+				W=$(sed -n 's/^lxc.mount.entry = \([^ ]*\) data none.*/\1/p' /var/lib/waydroid/lxc/waydroid/config* 2>/dev/null | head -n 1 || true)
+				H=${W%/.local/share/waydroid/data}
+				if [ -n "$W" ] && [ -d "$W/media/0" ] && [ "$H" != "$W" ]; then
+					for pair in Download:Downloads Pictures:Pictures Music:Music Documents:Documents; do
+						a=${pair%%:*}; c=${pair#*:}
+						mountpoint -q "$W/media/0/$a" && continue
+						mkdir -p "$H/$c" "$W/media/0/$a" 2>/dev/null || continue
+						cp -an "$W/media/0/$a/." "$H/$c/" 2>/dev/null || true
+						chgrp 1023 "$H/$c" 2>/dev/null && chmod 2775 "$H/$c" 2>/dev/null || true
+						mount --bind "$H/$c" "$W/media/0/$a" 2>/dev/null || true
+					done
 				fi
 				exec systemctl start waydroid-container.service
 				;;

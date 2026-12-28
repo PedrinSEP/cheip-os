@@ -2,3 +2,5 @@
 # GPL-3.0-or-later: Cheip OS (cheipstudio-cmyk/cheip-os), adapted from xiaomi-beryllium (sabbirbbs)
 ACTION=="add", SUBSYSTEM=="backlight", RUN+="/bin/chgrp video /sys/class/backlight/%k/brightness", RUN+="/bin/chmod g+w /sys/class/backlight/%k/brightness", RUN+="/bin/chgrp video /sys/class/backlight/%k/bl_power", RUN+="/bin/chmod g+w /sys/class/backlight/%k/bl_power"
 ACTION=="add", SUBSYSTEM=="leds", RUN+="/bin/chgrp video /sys/class/leds/%k/brightness", RUN+="/bin/chmod g+w /sys/class/leds/%k/brightness"
+# Fix inverted XY auto-rotate on bmi120 for iio-sensor-proxy (DT in_mount_matrix is 0,1,0;-1,0,0;0,0,1)
+ACTION=="add|change", SUBSYSTEM=="iio", ATTR{name}=="bmi120", ENV{ACCEL_MOUNT_MATRIX}="0, -1, 0; 1, 0, 0; 0, 0, 1"

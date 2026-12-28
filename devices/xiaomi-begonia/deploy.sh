@@ -33,7 +33,8 @@ mkdir -p \
 	"$STAGE/usr/lib/systemd/system" \
 	"$STAGE/etc/systemd/user" \
 	"$STAGE/etc/polkit-1/rules.d" \
-	"$STAGE/etc/sudoers.d"
+	"$STAGE/etc/sudoers.d" \
+	"$STAGE/etc/doas.d"
 
 install -m755 "$DIST/cheip-shell" "$STAGE/usr/bin/cheip-shell"
 install -m755 "$ROOT/system/cheip-web/cheip-web" "$STAGE/usr/bin/cheip-web"
@@ -44,6 +45,8 @@ install -m755 "$ROOT/devices/xiaomi-begonia/files/cheip-session-begonia" "$STAGE
 install -m755 "$ROOT/devices/xiaomi-begonia/files/cheip-pre-begonia" "$STAGE/usr/libexec/cheip/cheip-pre-begonia"
 install -m755 "$ROOT/devices/xiaomi-begonia/files/cheip-helper-begonia" "$STAGE/usr/libexec/cheip/cheip-helper"
 install -m755 "$ROOT/system/cheip-helper" "$STAGE/usr/libexec/cheip/cheip-helper-core"
+install -m755 "$ROOT/devices/xiaomi-begonia/files/cheip-ir" "$STAGE/usr/libexec/cheip/cheip-ir"
+install -m644 "$ROOT/devices/xiaomi-begonia/files/ir-codes.json" "$STAGE/usr/share/cheip/ir-codes.json"
 
 install -m755 "$ROOT/system/portal/cheip-portal" "$STAGE/usr/libexec/cheip/cheip-portal"
 install -m644 "$ROOT/system/portal/cheip.portal" "$STAGE/usr/share/xdg-desktop-portal/portals/cheip.portal"
@@ -65,10 +68,11 @@ install -m644 "$ROOT/devices/xiaomi-begonia/files/50-cheip-network.rules" "$STAG
 mkdir -p "$STAGE/etc/nftables.d"
 install -m644 "$ROOT/devices/xiaomi-begonia/files/52_waydroid.nft" "$STAGE/etc/nftables.d/52_waydroid.nft"
 install -m440 "$ROOT/devices/xiaomi-begonia/files/cheip-sudoers" "$STAGE/etc/sudoers.d/cheip"
+install -m644 "$ROOT/devices/xiaomi-begonia/files/cheip.doas.conf" "$STAGE/etc/doas.d/cheip.conf"
 
 echo "Deploying staged Cheip OS files to $HOST (Linux rootfs only; Plasma Mobile / greetd left enabled)..."
 (cd "$STAGE" && find . -type f -print0 | tar --null -T - --owner=0 --group=0 -cf -) \
-	| ssh "$HOST" 'sudo mkdir -p /usr/libexec/cheip /usr/share/cheip/shots /usr/share/cheip/www /usr/share/xdg-desktop-portal/portals /usr/share/dbus-1/services /usr/lib/udev/rules.d /usr/lib/systemd/system /etc/systemd/user /etc/polkit-1/rules.d /etc/sudoers.d && sudo rm -rf /etc/systemd/user/xdg-desktop-portal.service.d && sudo tar -C / -xpf - && sudo chmod 0440 /etc/sudoers.d/cheip && sudo udevadm control --reload-rules && sudo systemctl daemon-reload && echo "DEPLOY_OK"'
+	| ssh "$HOST" 'sudo mkdir -p /usr/libexec/cheip /usr/share/cheip/shots /usr/share/cheip/www /usr/share/xdg-desktop-portal/portals /usr/share/dbus-1/services /usr/lib/udev/rules.d /usr/lib/systemd/system /etc/systemd/user /etc/polkit-1/rules.d /etc/sudoers.d /etc/doas.d && sudo rm -rf /etc/systemd/user/xdg-desktop-portal.service.d && sudo tar -C / -xpf - && sudo chmod 0440 /etc/sudoers.d/cheip && sudo chmod 0644 /etc/doas.d/cheip.conf && sudo udevadm control --reload-rules && sudo systemctl daemon-reload && echo "DEPLOY_OK"'
 
 echo "Note: /boot, bootloader, and greetd/Plasma Mobile were NOT modified."
 echo "When ready to test manually on $HOST:"
