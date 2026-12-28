@@ -28,15 +28,48 @@ jobs:
           workspaces: shell
           shared-key: aarch64-begonia-skia
           cache-on-failure: true
-      - name: Build cheip-shell-aarch64-skia
-        env:
-          CHEIP_FEATURES: device-skia
+      - name: Build cheip-shell-aarch64-skia (proven beryllium recipe + cortex-a55)
         run: |
-          CXXINC=$(ls -d "$PWD/sysroot/usr/include/c++/"[0-9]* | head -1)
-          export CXXFLAGS="-nostdinc++ -isystem $CXXINC -isystem $CXXINC/aarch64-alpine-linux-musl"
-          export BINDGEN_EXTRA_CLANG_ARGS="--target=aarch64-alpine-linux-musl --sysroot=$PWD/sysroot -nostdinc++ -isystem $CXXINC -isystem $CXXINC/aarch64-alpine-linux-musl"
-          sh scripts/cross-shell.sh sysroot cheip-shell-aarch64-skia
+          set -e
+          SYSROOT=$(readlink -f "$PWD/sysroot")
+          T=aarch64-alpine-linux-musl
+          CXXINC=$(ls -d "$SYSROOT/usr/include/c++/"[0-9]* | head -1)
+          echo "Using sysroot=$SYSROOT cxxinc=$CXXINC"
+
+          cat > /tmp/cc-aarch64 <<EOF
+          #!/bin/sh
+          for a do shift; case "\$a" in --target=*|-march=*|-mcpu=*|-I/usr/include/freetype2) ;; *) set -- "\$@" "\$a" ;; esac; done
+          exec clang --target=$T --sysroot=$SYSROOT -mcpu=cortex-a55 -fuse-ld=lld "\$@"
+          EOF
+          chmod +x /tmp/cc-aarch64
+
+          cat > /tmp/cxx-aarch64 <<EOF
+          #!/bin/sh
+          for a do shift; case "\$a" in --target=*|-march=*|-mcpu=*|-I/usr/include/c++*|-I/usr/include/freetype2) ;; *) set -- "\$@" "\$a" ;; esac; done
+          exec clang++ --target=$T --sysroot=$SYSROOT -mcpu=cortex-a55 -Wno-invalid-constexpr -fuse-ld=lld "\$@"
+          EOF
+          chmod +x /tmp/cxx-aarch64
+
+          export CLANGCC=/tmp/cc-aarch64
+          export CLANGCXX=/tmp/cxx-aarch64
+          export CC_aarch64_unknown_linux_musl=/tmp/cc-aarch64
+          export CXX_aarch64_unknown_linux_musl=/tmp/cxx-aarch64
+          export AR_aarch64_unknown_linux_musl=llvm-ar
+          export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=/tmp/cc-aarch64
+          export RUSTFLAGS="-C target-feature=-crt-static -C target-cpu=cortex-a55"
+          export CARGO_PROFILE_RELEASE_STRIP=false
+          export PKG_CONFIG_ALLOW_CROSS=1
+          export PKG_CONFIG_SYSROOT_DIR="$SYSROOT"
+          export PKG_CONFIG_LIBDIR="$SYSROOT/usr/lib/pkgconfig:$SYSROOT/usr/share/pkgconfig"
+          export SDKTARGETSYSROOT="$SYSROOT"
+          export BINDGEN_EXTRA_CLANG_ARGS="--target=$T --sysroot=$SYSROOT -isystem $CXXINC -isystem $CXXINC/$T -Wno-invalid-constexpr"
+
+          cd shell
+          cargo build --release --target aarch64-unknown-linux-musl --no-default-features --features device-skia --bin cheip-shell
+          cp target/aarch64-unknown-linux-musl/release/cheip-shell ../cheip-shell-aarch64-skia
+          cd ..
           sha256sum cheip-shell-aarch64-skia > cheip-shell-aarch64-skia.sha256
+          file cheip-shell-aarch64-skia
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
