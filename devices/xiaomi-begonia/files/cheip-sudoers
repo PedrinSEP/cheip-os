@@ -1,0 +1,2 @@
+# GPL-3.0-or-later: Cheip OS (cheipstudio-cmyk/cheip-os), adapted from xiaomi-beryllium (sabbirbbs)
+%wheel ALL=(root) NOPASSWD: /usr/libexec/cheip/cheip-helper, /usr/libexec/cheip/cheip-helper *

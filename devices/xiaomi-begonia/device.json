@@ -1,0 +1,33 @@
+{
+  "name": "Xiaomi Redmi Note 8 Pro",
+  "codename": "xiaomi-begonia",
+  "arch": "aarch64",
+  "pmos_device": "xiaomi-begonia",
+  "status": "port",
+  "maintainer": "PedrinSEP",
+  "works": [
+    "display",
+    "touch",
+    "gpu",
+    "wifi",
+    "bluetooth",
+    "audio",
+    "mic",
+    "headset",
+    "charging",
+    "battery",
+    "thermal",
+    "ir",
+    "usb"
+  ],
+  "missing": [
+    "camera",
+    "fingerprint",
+    "modem",
+    "calls",
+    "sms",
+    "suspend"
+  ],
+  "install": "emmc",
+  "notes": "MediaTek Helio G90T (MT6785), 6 GB RAM, Mali-G76 (Panfrost), 1080x2340 FHD+ on postmarketOS edge (kernel 6.16.4, systemd). Runs Cheip OS at 60 FPS / 117.8 MB RAM on FemtoVG OpenGL (SLINT_BACKEND=linuxkms-femtovg, SLINT_SCALE_FACTOR=3, PAN_MESA_DEBUG=noafbc, MESA_NO_ERROR=1) with Android 13 (LineageOS 20.0, 2026) via Waydroid booting in 21s at fullscreen 720x1504 @ 360 dpi (SCALE=2, 2.7 GB free RAM combined). Includes 52_waydroid.nft (13.7 ms), 50-cheip-network.rules, waydroid-container.service (-w fix), lxc 7.0 mnt_extra fix, and verified audio 4/4 + dual-mic + BT 5.0 + IR + LVTS thermal."
+}

@@ -1,0 +1,9 @@
+# GPL-3.0-or-later: Cheip OS (cheipstudio-cmyk/cheip-os), adapted from xiaomi-beryllium (sabbirbbs)
+[Unit]
+Description=Portal service
+
+[Service]
+Type=dbus
+BusName=org.freedesktop.portal.Desktop
+ExecStart=/usr/libexec/xdg-desktop-portal
+Slice=session.slice

@@ -1,0 +1,13 @@
+# GPL-3.0-or-later: Cheip OS (cheipstudio-cmyk/cheip-os), adapted from xiaomi-beryllium (sabbirbbs)
+[Unit]
+Description=Waydroid Container
+After=network.target
+
+[Service]
+Type=dbus
+BusName=id.waydro.Container
+ExecStart=/usr/bin/waydroid container start
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

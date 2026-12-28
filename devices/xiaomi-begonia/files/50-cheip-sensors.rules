@@ -1,0 +1,6 @@
+// GPL-3.0-or-later: Cheip OS (cheipstudio-cmyk/cheip-os), adapted from xiaomi-beryllium (sabbirbbs)
+polkit.addRule(function(action, subject) {
+    if (action.id == "net.hadess.SensorProxy.claim-sensor" && subject.user == "user") {
+        return polkit.Result.YES;
+    }
+});

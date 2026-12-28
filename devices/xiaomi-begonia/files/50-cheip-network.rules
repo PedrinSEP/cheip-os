@@ -1,0 +1,7 @@
+// GPL-3.0-or-later: Cheip OS (cheipstudio-cmyk/cheip-os), xiaomi-begonia port
+// Allow cheip-shell (running outside an active logind seat) to scan and toggle Wi-Fi via NetworkManager.
+polkit.addRule(function(action, subject) {
+    if (action.id.indexOf("org.freedesktop.NetworkManager.") == 0 && subject.user == "user") {
+        return polkit.Result.YES;
+    }
+});

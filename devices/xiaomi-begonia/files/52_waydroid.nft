@@ -1,0 +1,12 @@
+# Allow Waydroid container (waydroid0) DHCP, DNS, and forwarded internet access
+table inet filter {
+    chain input {
+        iifname "waydroid0" udp dport { 53, 67 } accept comment "Waydroid DNS and DHCP"
+        iifname "waydroid0" tcp dport 53 accept comment "Waydroid DNS TCP"
+    }
+
+    chain forward {
+        iifname "waydroid0" accept comment "Waydroid outbound traffic"
+        oifname "waydroid0" ct state { established, related } accept comment "Waydroid return traffic"
+    }
+}
