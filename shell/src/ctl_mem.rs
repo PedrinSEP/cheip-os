@@ -212,15 +212,20 @@ pub fn refresh(ui: &AppWindow, st: &State) {
         let out = measure(apps);
         BUSY.store(false, Ordering::SeqCst);
         let _ = slint::invoke_from_event_loop(move || {
+            let mut changed = false;
             MEM.with(|m| {
                 let mut m = m.borrow_mut();
                 for (id, mb) in out {
-                    m.insert(id, mb);
+                    if m.insert(id, mb) != Some(mb) {
+                        changed = true;
+                    }
                 }
             });
-            if let (Some(ui), Some(st)) = (ui_handle(), shared()) {
-                if let Ok(s) = st.try_borrow() {
-                    crate::controller::push_recents(&ui, &s);
+            if changed {
+                if let (Some(ui), Some(st)) = (ui_handle(), shared()) {
+                    if let Ok(s) = st.try_borrow() {
+                        crate::controller::push_recents(&ui, &s);
+                    }
                 }
             }
         });

@@ -523,14 +523,30 @@ export component AppWindow inherits Window {
         // the screen). Not more: at 84 px it took every scroll that began in
         // the lower quarter of an app. What made the bar itself deaf there
         // was the touch mapping (a press on the edge fell outside the window)
-        y: root.height - self.height; height: root.width > root.height ? 40px : 28px;
+        y: root.height - self.height; height: root.width > root.height ? 40px : 36px;
         // landscape: the recent apps further up (a home swipe went there)
-        property <length> recents-d: root.width > root.height ? min(170px, root.height * 0.45) : min(170px, root.height * 0.3);
+        property <length> recents-d: root.width > root.height ? min(92px, root.height * 0.28) : min(76px, root.height * 0.13);
         property <length> d: 0px;
         // finger speed, px per ms, up is positive (smoothed)
         property <float> vy: 0;
         property <length> last-d: 0px;
         property <duration> last-t: 0ms;
+        property <bool> holding: false;
+        property <bool> opened-by-hold: false;
+        hold-timer := Timer {
+            interval: 200ms;
+            running: gbar.holding && !gbar.opened-by-hold;
+            triggered => {
+                gbar.opened-by-hold = true;
+                gbar.holding = false;
+                Shell.haptic();
+                Shell.controls-open = false;
+                rotwrap.into-switcher();
+                Shell.close-drag = 0px;
+                gbar.d = 0px;
+                gbar.vy = 0;
+            }
+        }
         Rectangle {
             // no fixed white line over Detox's black (burn-in): the gesture still works
             visible: !(DetoxG.active && !Shell.app-open);
@@ -540,7 +556,9 @@ export component AppWindow inherits Window {
         TouchArea {
             enabled: !Shell.gbar-pass;
             property <length> far: 0px;
+            property <bool> captured: false;
             moved => {
+                if (parent.opened-by-hold) { return; }
                 let was = parent.d;
                 self.far = max(self.far, max(abs(self.mouse-x - self.pressed-x), abs(self.mouse-y - self.pressed-y)));
                 parent.d = max(0px, self.pressed-y - self.mouse-y);
@@ -551,15 +569,30 @@ export component AppWindow inherits Window {
                     parent.vy = parent.vy * 0.5 + ((parent.d - parent.last-d) / 1px) / dt * 0.5;
                 }
                 parent.last-d = parent.d; parent.last-t = animation-tick();
+                parent.holding = parent.d >= 36px && abs(parent.vy) < 0.35;
+                if (!self.captured && Shell.app-open && parent.d > 4px) {
+                    self.captured = true;
+                    Shell.capture-app();
+                }
                 if (!Theme.lite) { Shell.close-drag = parent.d; }
             }
             pointer-event(ev) => {
                 if (ev.kind == PointerEventKind.down) {
                     self.far = 0px;
+                    self.captured = false;
+                    parent.holding = false;
+                    parent.opened-by-hold = false;
                     parent.vy = 0; parent.last-d = 0px; parent.last-t = animation-tick();
-                    if (Shell.app-open) { Shell.capture-app(); }
                 }
                 if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                    parent.holding = false;
+                    if (parent.opened-by-hold) {
+                        parent.opened-by-hold = false;
+                        Shell.close-drag = 0px;
+                        parent.d = 0px;
+                        parent.vy = 0;
+                        return;
+                    }
                     let d = parent.d;
                     // moving back down when let go: the app stays (as on a Pixel);
                     // a quick flick up closes it even from a short swipe
@@ -570,7 +603,7 @@ export component AppWindow inherits Window {
                         Shell.tap-through(self.mouse-x, gbar.y + self.mouse-y);
                     } else if (ev.kind == PointerEventKind.cancel || back) {
                         // nothing: the window glides back to full screen
-                    } else if (d > parent.recents-d && parent.vy < 1.2) {
+                    } else if (d > parent.recents-d && parent.vy < 2.2) {
                         Shell.controls-open = false;
                         rotwrap.into-switcher();
                     } else if (d > (root.width > root.height ? 26px : 40px) || fling) {

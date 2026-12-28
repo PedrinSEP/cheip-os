@@ -1,0 +1,48 @@
+name: Begonia Shell aarch64 build
+
+on:
+  push:
+    branches: [feat/begonia-shell]
+    paths: ["shell/**", "apps/**", "translations/**", "scripts/cross-*.sh", ".github/workflows/begonia-shell-aarch64.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-aarch64:
+    runs-on: ubuntu-24.04
+    env:
+      CHEIP_ARCH: aarch64
+    steps:
+      - uses: actions/checkout@v4
+      - name: Alpine edge aarch64 sysroot
+        run: sh scripts/cross-sysroot.sh "$PWD/sysroot"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: v2-u2404
+          workspaces: shell
+          key: aarch64-begonia
+      - name: Build cheip-shell-aarch64
+        env:
+          CHEIP_FEATURES: device
+        run: |
+          sh scripts/cross-shell.sh sysroot cheip-shell-aarch64
+          sha256sum cheip-shell-aarch64 > cheip-shell-aarch64.sha256
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cheip-shell-aarch64
+          path: |
+            cheip-shell-aarch64
+            cheip-shell-aarch64.sha256
+          retention-days: 7
+      - name: Publish prerelease (begonia-shell-dev)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release view begonia-shell-dev >/dev/null 2>&1 || gh release create begonia-shell-dev --prerelease --title "Begonia custom cheip-shell" --notes "Custom aarch64 cheip-shell build for xiaomi-begonia (Recents 60 FPS + Android swipe-and-hold + bigger cards + CHEIP_ACCEL_MOUNT_MATRIX)." --target feat/begonia-shell
+          gh release upload begonia-shell-dev cheip-shell-aarch64 cheip-shell-aarch64.sha256 --clobber

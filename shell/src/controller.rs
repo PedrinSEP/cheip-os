@@ -2227,8 +2227,9 @@ fn nothing_drawn(g: &Shell) -> bool {
     g.get_wl_app() && !g.get_wl_has_frame()
 }
 
-/// Picture of the app on screen, a third of the size (240 x 427): one
-/// offscreen render and a read back, taken while the app is still full screen
+/// Picture of the app on screen, downscaled (1/4 native on HD/FHD screens, e.g.
+/// 270 x 585 on 1080 x 2340): one offscreen render and a read back, taken while
+/// the app is still full screen
 fn capture_app(ui: &AppWindow) {
     let g = ui.global::<Shell>();
     if !g.get_app_open() {
@@ -2247,11 +2248,14 @@ fn capture_app(ui: &AppWindow) {
     thread_local! {
         static LAST_CAP: RefCell<(String, Option<std::time::Instant>)> = const { RefCell::new((String::new(), None)) };
     }
+    static CAP_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     let fresh = LAST_CAP.with(|lc| {
         let b = lc.borrow();
         b.0 == id && b.1.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(1500))
     });
-    if fresh && SHOTS.with(|m| m.borrow().contains_key(&id)) {
+    if CAP_BUSY.load(std::sync::atomic::Ordering::Acquire)
+        || (fresh && SHOTS.with(|m| m.borrow().contains_key(&id)))
+    {
         return;
     }
     LAST_CAP.with(|lc| *lc.borrow_mut() = (id.clone(), Some(std::time::Instant::now())));
@@ -2270,49 +2274,50 @@ fn capture_app(ui: &AppWindow) {
         }
     };
     let (w, h) = (buf.width() as usize, buf.height() as usize);
-    if w < 2 || h < 2 {
+    let scale = if w >= 720 || h >= 720 { 4 } else { 2 };
+    if w < scale || h < scale {
         return;
     }
-    // Box-filter downscale (2x2 average to 1/2 native) off the UI thread so
-    // zoomed-out recents cards stay HD without stalling touch input.
-    let raw: Vec<u8> = buf.as_bytes().to_vec();
+    CAP_BUSY.store(true, std::sync::atomic::Ordering::Release);
+    // Box-filter downscale (1/4 native on HD/FHD -> 270x585 on 1080x2340) off
+    // the UI thread. Move `buf` directly to avoid a full-size memcpy on the UI thread.
     crate::bg(move || {
-        let (tw, th) = (w / 2, h / 2);
-        let mut rgba = vec![255u8; tw * th * 4];
+        let raw = buf.as_bytes();
+        let (tw, th) = (w / scale, h / scale);
         let stride = w * 4;
+        let shift = if scale == 4 { 4 } else { 2 };
+        let half = 1u32 << (shift - 1);
+        let mut out = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(tw as u32, th as u32);
+        let dst = out.make_mut_slice();
         let mut lit = 0usize;
+        let mut px_i = 0usize;
         for y in 0..th {
-            let r0 = (y * 2) * stride;
-            let r1 = r0 + stride;
-            let drow = y * tw * 4;
+            let sy0 = y * scale;
+            let drow = y * tw;
             for x in 0..tw {
-                let s0 = r0 + x * 8;
-                let s1 = r1 + x * 8;
-                let d = drow + x * 4;
-                for c in 0..3 {
-                    let sum = raw[s0 + c] as u16
-                        + raw[s0 + 4 + c] as u16
-                        + raw[s1 + c] as u16
-                        + raw[s1 + 4 + c] as u16;
-                    rgba[d + c] = ((sum + 2) >> 2) as u8;
+                let sx0 = x * scale;
+                let mut r = half;
+                let mut g = half;
+                let mut b = half;
+                for dy in 0..scale {
+                    let row = (sy0 + dy) * stride + sx0 * 4;
+                    for dx in 0..scale {
+                        let s = row + dx * 4;
+                        r += raw[s] as u32;
+                        g += raw[s + 1] as u32;
+                        b += raw[s + 2] as u32;
+                    }
                 }
+                let (r, g, b) = ((r >> shift) as u8, (g >> shift) as u8, (b >> shift) as u8);
+                dst[drow + x] = slint::Rgba8Pixel { r, g, b, a: 255 };
+                if px_i % 7 == 0 && r as u16 + g as u16 + b as u16 > 30 {
+                    lit += 1;
+                }
+                px_i += 1;
             }
         }
-        let mut idx = 0usize;
-        let step = 7 * 4;
-        while idx + 2 < rgba.len() {
-            if rgba[idx] as u16 + rgba[idx + 1] as u16 + rgba[idx + 2] as u16 > 30 {
-                lit += 1;
-            }
-            idx += step;
-        }
-        let mut f = format!("P6\n{tw} {th}\n255\n").into_bytes();
-        f.reserve(tw * th * 3);
-        for chunk in rgba.chunks_exact(4) {
-            f.extend_from_slice(&chunk[..3]);
-        }
-        let _ = std::fs::write("/tmp/cheip-shot.ppm", f);
         let is_lit = lit * 7 >= tw * th / 50;
+        CAP_BUSY.store(false, std::sync::atomic::Ordering::Release);
         let _ = slint::invoke_from_event_loop(move || {
             let Some(ui) = ui_handle() else { return };
             let g = ui.global::<Shell>();
@@ -2321,22 +2326,26 @@ fn capture_app(ui: &AppWindow) {
                 g.set_has_app_shot(false);
                 return;
             }
-            let mut out = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(tw as u32, th as u32);
-            out.make_mut_slice().iter_mut().zip(rgba.chunks_exact(4)).for_each(|(dst, c)| {
-                *dst = slint::Rgba8Pixel { r: c[0], g: c[1], b: c[2], a: 255 };
-            });
             let img = slint::Image::from_rgba8(out);
             if g.get_app_id().as_str() == id {
                 g.set_app_shot(img.clone());
                 g.set_has_app_shot(true);
             }
             SHOTS.with(|m| m.borrow_mut().insert(id, img));
+            if g.get_screen() == ScreenId::Switcher {
+                if let Some(st) = shared() {
+                    if let Ok(s) = st.try_borrow() {
+                        push_recents(&ui, &s);
+                    }
+                }
+            }
         });
     });
 }
 
 pub fn push_recents(ui: &AppWindow, st: &State) {
-    let v = st
+    use slint::Model;
+    let v: Vec<RecentItem> = st
         .recents
         .iter()
         .enumerate()
@@ -2351,7 +2360,24 @@ pub fn push_recents(ui: &AppWindow, st: &State) {
             has_shot: SHOTS.with(|m| m.borrow().contains_key(&r.id)),
         })
         .collect();
-    ui.global::<Shell>().set_recents(model(v));
+    let g = ui.global::<Shell>();
+    let cur = g.get_recents();
+    if let Some(vm) = cur.as_any().downcast_ref::<VecModel<RecentItem>>() {
+        for (i, item) in v.iter().enumerate() {
+            if i < vm.row_count() {
+                if vm.row_data(i).as_ref() != Some(item) {
+                    vm.set_row_data(i, item.clone());
+                }
+            } else {
+                vm.push(item.clone());
+            }
+        }
+        while vm.row_count() > v.len() {
+            vm.remove(vm.row_count() - 1);
+        }
+    } else {
+        g.set_recents(model(v));
+    }
 }
 
 pub fn push_notifs(ui: &AppWindow, st: &State) {

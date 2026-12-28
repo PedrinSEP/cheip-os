@@ -2490,8 +2490,8 @@ export component SwitcherScreen inherits Rectangle {
     // and Clear all free under it
     property <bool> land: root.width > root.height;
     property <length> room: root.height - root.bottom-pad - 138px - 16px - 44px;
-    out property <length> card-w: root.land ? min(root.width * 0.52, (root.room - 32px) * root.width / root.height) : root.width * 0.52;
-    out property <length> card-h: root.land ? 32px + root.card-w * root.height / root.width : 32px + root.card-w * 1.32;
+    out property <length> card-w: root.land ? min(root.width * 0.52, (root.room - 32px) * root.width / root.height) : root.width * 0.72;
+    out property <length> card-h: root.land ? 32px + root.card-w * root.height / root.width : min(root.room - 24px, 32px + root.card-w * 1.62);
     out property <length> card-x: (root.width - root.card-w) / 2;
     out property <length> card-y: root.land ? 44px + (root.room - root.card-h) / 2 : (root.height - root.bottom-pad - 72px - root.card-h) / 2 + 20px;
     // distance between two cards and finger travel for one card
@@ -2514,8 +2514,8 @@ export component SwitcherScreen inherits Rectangle {
     property <length> last-y;
     property <duration> last-t;
     property <bool> arriving: false;
-    // memory: measured when the switcher opens and every 2 s while it is open
-    Timer { interval: 2s; running: root.open; triggered => { Shell.refresh-mem(); } }
+    // memory: measured when the switcher opens and every 2 s while it is open (paused during drag)
+    Timer { interval: 2s; running: root.open && !root.dragging; triggered => { Shell.refresh-mem(); } }
     changed open => {
         if (root.open) { Shell.refresh-mem(); }
         if (root.open) { root.pos = 0; root.gone-i = -1; root.clearing = false; root.swipe = 0px; root.arriving = Shell.from-h >= 0px; }

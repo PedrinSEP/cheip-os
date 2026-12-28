@@ -42,6 +42,9 @@ fn mount_matrix(dir: &std::path::Path) -> [[f32; 3]; 3] {
         let v: Vec<f32> = t.split(|c| c == ',' || c == ';').filter_map(|x| x.trim().parse().ok()).collect();
         (v.len() == 9).then(|| [[v[0], v[1], v[2]], [v[3], v[4], v[5]], [v[6], v[7], v[8]]])
     };
+    if let Some(m) = std::env::var("CHEIP_ACCEL_MOUNT_MATRIX").ok().and_then(parse) {
+        return m;
+    }
     if let Ok(t) = std::fs::read_to_string(dir.join("in_mount_matrix")) {
         return parse(t).unwrap_or(id);
     }
