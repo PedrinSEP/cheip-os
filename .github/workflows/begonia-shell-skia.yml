@@ -20,7 +20,7 @@ jobs:
       - name: Alpine edge aarch64 sysroot
         run: |
           sh scripts/cross-sysroot.sh "$PWD/sysroot"
-          sudo apt-get install -y -qq clang-20 lld-20 llvm-20 || sudo apt-get install -y -qq clang-19 lld-19 llvm-19
+          sudo apt-get install -y -qq clang-20 lld-20 llvm-20 libclang-20-dev || sudo apt-get install -y -qq clang-19 lld-19 llvm-19 libclang-19-dev
           CLANG_BIN=$(command -v clang-20 || command -v clang-19)
           echo "Using host compiler: $CLANG_BIN ($($CLANG_BIN --version | head -1))"
           echo "CLANG_BIN=$CLANG_BIN" >> "$GITHUB_ENV"
@@ -70,11 +70,15 @@ jobs:
           export PKG_CONFIG_SYSROOT_DIR="$SYSROOT"
           export PKG_CONFIG_LIBDIR="$SYSROOT/usr/lib/pkgconfig:$SYSROOT/usr/share/pkgconfig"
           export SDKTARGETSYSROOT="$SYSROOT"
-          export BINDGEN_EXTRA_CLANG_ARGS="--target=$T --sysroot=$SYSROOT -isystem $CXXINC -isystem $CXXINC/$T -Wno-invalid-constexpr"
+          export BINDGEN_EXTRA_CLANG_ARGS="--target=$T --sysroot=$SYSROOT -nostdinc++ -I$CXXINC -I$CXXINC/$T -Wno-invalid-constexpr"
+          # Ensure skia_bindgen never picks up Ubuntu host /usr/include/c++/13 headers ahead of Alpine sysroot
+          if [ -d /usr/include/c++/13 ]; then sudo mv /usr/include/c++/13 /usr/include/c++/13.host-bak; fi
+          if [ -d /usr/lib/llvm-20/lib ]; then export LIBCLANG_PATH=/usr/lib/llvm-20/lib; fi
 
           cd shell
           cargo build --release --target aarch64-unknown-linux-musl --no-default-features --features device-skia --bin cheip-shell
           cp target/aarch64-unknown-linux-musl/release/cheip-shell ../cheip-shell-aarch64-skia
+          if [ -d /usr/include/c++/13.host-bak ]; then sudo mv /usr/include/c++/13.host-bak /usr/include/c++/13; fi
           cd ..
           sha256sum cheip-shell-aarch64-skia > cheip-shell-aarch64-skia.sha256
           file cheip-shell-aarch64-skia
