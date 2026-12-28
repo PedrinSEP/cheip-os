@@ -2422,23 +2422,23 @@ component RecentCard inherits Rectangle {
         transform-rotation: root.up ? 0deg : max(0px, self.x) / root.width * 6deg;
         transform-scale: root.pressed && !root.swiping ? 0.97 : 1;
         animate transform-scale { duration: 140ms; easing: Theme.ease; }
-        // label above the card: icon and name
+        // label above the card: icon and name (no layer opacity FBO on FemtoVG)
         HorizontalLayout {
             y: 0; height: 32px; padding-left: 4px; spacing: 8px;
-            opacity: root.label-alpha;
+            visible: root.label-alpha > 0.05;
             Rectangle {
-                width: 24px; height: 24px; y: 4px; border-radius: 8px; background: Theme.primary-container;
-                Icon { d: root.item.glyph; size: 15px; tint: Theme.on-primary-container; }
+                width: 24px; height: 24px; y: 4px; border-radius: 8px; background: Theme.primary-container.with-alpha(root.label-alpha);
+                Icon { d: root.item.glyph; size: 15px; tint: Theme.on-primary-container.with-alpha(root.label-alpha); }
             }
             Text {
-                text: root.item.name; color: #ffffff; overflow: elide;
+                text: root.item.name; color: #ffffff.with-alpha(root.label-alpha); overflow: elide;
                 font-family: Theme.body; font-weight: 600; font-size: 14px; vertical-alignment: center;
             }
         }
         // the card: the app as it was on screen
         Rectangle {
             y: 32px; width: parent.width; height: parent.height - 32px;
-            opacity: root.hide-card ? 0 : 1;
+            visible: !root.hide-card;
             border-radius: 24px;
             clip: true;
             // no cached layer and no shadow: on the phone's GPU the cached
@@ -2514,8 +2514,8 @@ export component SwitcherScreen inherits Rectangle {
     property <length> last-y;
     property <duration> last-t;
     property <bool> arriving: false;
-    // memory: measured when the switcher opens and every 2 s while it is open (paused during drag)
-    Timer { interval: 2s; running: root.open && !root.dragging; triggered => { Shell.refresh-mem(); } }
+    // memory: measured when the switcher opens and every 5 s while it is open (paused during drag)
+    Timer { interval: 5s; running: root.open && !root.dragging; triggered => { Shell.refresh-mem(); } }
     changed open => {
         if (root.open) { Shell.refresh-mem(); }
         if (root.open) { root.pos = 0; root.gone-i = -1; root.clearing = false; root.swipe = 0px; root.arriving = Shell.from-h >= 0px; }
@@ -2558,12 +2558,9 @@ export component SwitcherScreen inherits Rectangle {
         x: root.card-x-of(i);
         y: root.card-y-of(i) - 44px;
         up: root.land;
-        z: 100 - abs(self.d) * 10;
         width: root.card-w; height: root.card-h;
-        transform-scale: 1 - min(1, abs(self.d)) * 0.08;
         label-alpha: max(0, 1 - abs(self.d) * 1.4);
-        opacity: abs(self.d) > 2.2 ? 0 : 1 - max(0, abs(self.d) - 1.2);
-        visible: abs(self.d) < 2.3;
+        visible: abs(self.d) < 1.55;
         item: r;
         swipe: i == root.hit && root.axis == 2 ? root.swipe : 0px;
         swiping: i == root.hit && root.axis == 2 && strip.pressed;
@@ -2695,7 +2692,7 @@ export component SwitcherScreen inherits Rectangle {
             color: #ffffffb0; font-family: Theme.body; font-size: 13px;
         }
         bar := Rectangle {
-            y: 22px; height: 10px; border-radius: 5px; background: #ffffff2a; clip: true;
+            y: 22px; height: 10px; border-radius: 5px; background: #ffffff2a;
             s1 := Rectangle {
                 x: 0; height: parent.height; width: parent.width * ram.sysmb / ram.all; background: ram.tone;
                 animate width { duration: 700ms; easing: cubic-bezier(0.2, 0.9, 0.1, 1); }
