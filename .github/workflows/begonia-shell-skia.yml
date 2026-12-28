@@ -32,6 +32,9 @@ jobs:
         env:
           CHEIP_FEATURES: device-skia
         run: |
+          CXXINC=$(ls -d "$PWD/sysroot/usr/include/c++/"[0-9]* | head -1)
+          export CXXFLAGS="-nostdinc++ -isystem $CXXINC -isystem $CXXINC/aarch64-alpine-linux-musl"
+          export BINDGEN_EXTRA_CLANG_ARGS="--target=aarch64-alpine-linux-musl --sysroot=$PWD/sysroot -nostdinc++ -isystem $CXXINC -isystem $CXXINC/aarch64-alpine-linux-musl"
           sh scripts/cross-shell.sh sysroot cheip-shell-aarch64-skia
           sha256sum cheip-shell-aarch64-skia > cheip-shell-aarch64-skia.sha256
       - name: Upload artifact
