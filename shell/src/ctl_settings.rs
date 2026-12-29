@@ -432,7 +432,6 @@ fn opt(st: &State, k: &str) -> String {
         "gridcols" => "4 columns, rows that fit".into(),
         "iconsize" => "Normal".into(),
         "lock_right" => "Camera".into(),
-        "lang" => crate::i18n::languages().iter().map(|(_, n)| n.to_string()).collect(),
         _ => OPTIONS.iter().find(|(n, _)| *n == k).map(|(_, v)| v[0].to_string()).unwrap_or_default(),
     }
 }
@@ -441,6 +440,7 @@ fn opt(st: &State, k: &str) -> String {
 fn opt_list(ui: &AppWindow, _st: &State, k: &str) -> Vec<String> {
     use slint::Model;
     match k {
+        "lang" => crate::i18n::languages().iter().map(|(_, n)| n.to_string()).collect(),
         "lock_left" | "lock_right" | "powerapp" => {
             let mut v: Vec<String> = vec![if k == "powerapp" { "Off" } else { "None" }.into(), "Flashlight".into(), "Camera".into()];
             let mut apps: Vec<String> = ui.global::<Shell>().get_apps().iter()
@@ -1263,10 +1263,32 @@ fn clean_name(t: &str) -> String {
 }
 
 pub fn wire(ui: &AppWindow, st: &Shared) {
-    // the language chosen in Settings > System > Language
+    // the language chosen in Settings > System > Language, falling back to
+    // $LANG or /etc/locale.conf (e.g. pt_BR.UTF-8 -> pt)
     if let Ok(s) = st.try_borrow() {
-        if let Some(l) = s.store.data.prefs.get("lang") {
-            crate::i18n::set(l);
+        let pref = s.store.data.prefs.get("lang").cloned();
+        let chosen = pref.or_else(|| {
+            let raw = std::env::var("LANG")
+                .ok()
+                .filter(|v| !v.is_empty() && v != "C" && v != "POSIX")
+                .or_else(|| {
+                    std::fs::read_to_string("/etc/locale.conf").ok().and_then(|txt| {
+                        txt.lines().find_map(|l| l.strip_prefix("LANG=").map(|v| v.trim().trim_matches('"').to_string()))
+                    })
+                })?;
+            let base = raw.split('.').next().unwrap_or(&raw);
+            let short = base.split('_').next().unwrap_or(base);
+            let langs = crate::i18n::languages();
+            if langs.iter().any(|(c, _)| *c == base) {
+                Some(base.to_string())
+            } else if langs.iter().any(|(c, _)| *c == short) {
+                Some(short.to_string())
+            } else {
+                None
+            }
+        });
+        if let Some(l) = chosen {
+            crate::i18n::set(&l);
         }
     }
     ui.global::<Settings>().on_info_perm(|key, on| {

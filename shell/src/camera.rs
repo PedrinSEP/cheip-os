@@ -523,13 +523,14 @@ mod real {
             None
         }
 
-        /// End the file cleanly (the muxer writes its index on EOS), then stop
+        /// End the file cleanly (the muxer writes its index on EOS), then stop.
+        /// Always drain EOS briefly even when not recording so libcamera's
+        /// SimplePipelineHandler doesn't hit queuedRequests_.empty() in stop().
         pub fn finish(self) {
-            if self.recording {
-                self.pipe.send_event(gst::event::Eos::new());
-                if let Some(bus) = self.pipe.bus() {
-                    let _ = bus.timed_pop_filtered(gst::ClockTime::from_seconds(5), &[gst::MessageType::Eos, gst::MessageType::Error]);
-                }
+            self.pipe.send_event(gst::event::Eos::new());
+            if let Some(bus) = self.pipe.bus() {
+                let wait = if self.recording { 5000 } else { 500 };
+                let _ = bus.timed_pop_filtered(gst::ClockTime::from_mseconds(wait), &[gst::MessageType::Eos, gst::MessageType::Error]);
             }
             let _ = self.pipe.set_state(gst::State::Null);
         }

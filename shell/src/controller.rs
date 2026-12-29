@@ -3446,6 +3446,19 @@ pub fn wire(ui: &AppWindow, store: Store, now: NaiveDateTime, live: bool) -> Sha
             }
             ui.global::<Sys>().set_android_warm(std::path::Path::new(crate::ctl_wl::ANDROID_WARM).exists() || (!s.live && on));
         }));
+        sysg.on_android_open_settings(with!(ui, st, |ui, s| {
+            if !s.live || !sys::waydroid_installed() || !android_ready() {
+                toast(&ui, "Android is not ready");
+                return;
+            }
+            crate::ctl_wl::open(&ui, "com.android.settings", true);
+            let g = ui.global::<Shell>();
+            g.set_app_id("com.android.settings".into());
+            g.set_controls_open(false);
+            g.set_searching(false);
+            g.set_screen(ScreenId::Home);
+            g.set_app_open(true);
+        }));
     }
     sysg.on_android_toggle(with!(ui, st, |ui, s| {
         if !s.live || !sys::waydroid_installed() {
@@ -4551,6 +4564,42 @@ pub fn start_timers(ui: &AppWindow, st: &Shared) -> Vec<slint::Timer> {
             push_hw(&ui);
         }
     }); }
+    // Live real-time app discovery: watch ~/.local/share/applications mtime/count
+    // so newly installed Android (Waydroid) or Linux apps appear immediately
+    // on the home screen without restarting cheip-shell.
+    let apps_watch = slint::Timer::default();
+    if live {
+        let w = ui.as_weak();
+        let st_c = st.clone();
+        apps_watch.start(slint::TimerMode::Repeated, std::time::Duration::from_secs(3), move || {
+            let Some(ui) = w.upgrade() else { return };
+            if ui.global::<Shell>().get_screen_off() {
+                return;
+            }
+            let dir = std::path::PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/home/user".into())).join(".local/share/applications");
+            let sig = std::fs::metadata(&dir).and_then(|m| {
+                let t = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
+                let n = std::fs::read_dir(&dir)?.count();
+                Ok((t, n))
+            }).ok();
+            thread_local! {
+                static LAST_SIG: std::cell::Cell<Option<(u64, usize)>> = const { std::cell::Cell::new(None) };
+            }
+            if let Some(now) = sig {
+                let changed = LAST_SIG.with(|c| {
+                    let prev = c.get();
+                    c.set(Some(now));
+                    prev.is_some() && prev != Some(now)
+                });
+                if changed {
+                    if let Ok(s) = st_c.try_borrow() {
+                        push_apps(&ui, &s);
+                    }
+                }
+            }
+        });
+    }
+    std::mem::forget(apps_watch);
     let plug = slint::Timer::default();
     if live {
         start_plug_watch();
