@@ -3460,6 +3460,19 @@ pub fn wire(ui: &AppWindow, store: Store, now: NaiveDateTime, live: bool) -> Sha
             g.set_screen(ScreenId::Home);
             g.set_app_open(true);
         }));
+        sysg.on_android_open_magisk(with!(ui, st, |ui, s| {
+            if !s.live || !sys::waydroid_installed() || !android_ready() {
+                toast(&ui, "Android is not ready");
+                return;
+            }
+            crate::ctl_wl::open(&ui, "com.topjohnwu.magisk", true);
+            let g = ui.global::<Shell>();
+            g.set_app_id("com.topjohnwu.magisk".into());
+            g.set_controls_open(false);
+            g.set_searching(false);
+            g.set_screen(ScreenId::Home);
+            g.set_app_open(true);
+        }));
     }
     sysg.on_android_toggle(with!(ui, st, |ui, s| {
         if !s.live || !sys::waydroid_installed() {

@@ -802,7 +802,7 @@ export component SettingsApp inherits Rectangle {
         }
         Rectangle { height: 12px; }
         GroupItem {
-            first: true; last: true; height: 120px;
+            first: true; last: true; height: 176px;
             Text {
                 x: 20px; y: 16px; width: parent.width - 40px;
                 text: @tr("Android settings");
@@ -818,6 +818,12 @@ export component SettingsApp inherits Rectangle {
                 label: @tr("Open Android settings");
                 solid: Sys.android-ready;
                 clicked => { Sys.android-open-settings(); }
+            }
+            PillButton {
+                x: 20px; y: 122px;
+                label: @tr("Open Magisk");
+                solid: Sys.android-ready;
+                clicked => { Sys.android-open-magisk(); }
             }
         }
     }

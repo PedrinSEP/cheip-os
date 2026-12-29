@@ -56,6 +56,9 @@ struct Wl {
     android_shown: bool,
     /// Single Wayland window id used by Waydroid when multi_windows=false
     android_win_id: Option<u32>,
+    /// Stack of underlying Waydroid windows when a secondary Activity/Task
+    /// (LoginActivity, permissions, installer, OAuth WebView) opens on top.
+    android_stack: Vec<u32>,
 }
 
 thread_local! {
@@ -505,6 +508,7 @@ fn on_event(ui: &AppWindow, ev: ToUi) {
                 let mut w = w.borrow_mut();
                 // which shell app this window belongs to
                 let lower = app_id.to_lowercase();
+                let is_waydroid = lower == "waydroid" || lower.starts_with("waydroid.");
                 if lower == "waydroid" {
                     w.android_win_id = Some(id);
                 }
@@ -527,7 +531,7 @@ fn on_event(ui: &AppWindow, ev: ToUi) {
                         })
                     });
                 if let Some(app) = app {
-                    if !w.windows.contains_key(&app) {
+                    if !w.windows.contains_key(&app) || g.get_app_id().as_str() == app {
                         w.windows.insert(app.clone(), id);
                     }
                     if w.pending.as_deref() == Some(app.as_str()) {
@@ -535,9 +539,26 @@ fn on_event(ui: &AppWindow, ev: ToUi) {
                         WAITING.set(None);
                     }
                     if g.get_app_open() && g.get_app_id().as_str() == app {
+                        if let Some(prev) = w.shown {
+                            if prev != id && w.android_stack.last() != Some(&prev) && is_waydroid {
+                                w.android_stack.push(prev);
+                            }
+                        }
                         w.shown = Some(id);
                         show = true;
                     }
+                }
+                // Secondary Waydroid window (LoginActivity, permission dialog,
+                // installer, OAuth WebView) opened without a matching parent or
+                // app_id: always push the previous window and show it on top.
+                if !show && is_waydroid && w.android_shown && g.get_app_open() {
+                    if let Some(prev) = w.shown {
+                        if prev != id && w.android_stack.last() != Some(&prev) {
+                            w.android_stack.push(prev);
+                        }
+                    }
+                    w.shown = Some(id);
+                    show = true;
                 }
             });
             if show {
@@ -732,18 +753,27 @@ fn on_event(ui: &AppWindow, ev: ToUi) {
         }
         ToUi::Closed { id } => {
             let mut was_shown = false;
+            let mut restore: Option<u32> = None;
             WL.with(|w| {
                 let mut w = w.borrow_mut();
                 if w.android_win_id == Some(id) {
                     w.android_win_id = None;
                 }
+                w.android_stack.retain(|&x| x != id);
                 w.windows.retain(|_, v| *v != id);
                 if w.shown == Some(id) {
-                    w.shown = None;
-                    was_shown = true;
+                    if let Some(prev) = w.android_stack.pop() {
+                        w.shown = Some(prev);
+                        restore = Some(prev);
+                    } else {
+                        w.shown = None;
+                        was_shown = true;
+                    }
                 }
             });
-            if was_shown {
+            if let Some(prev) = restore {
+                send(ToWl::Show(Some(prev)));
+            } else if was_shown {
                 g.set_wl_has_frame(false);
                 if g.get_app_open() {
                     g.invoke_close_app();

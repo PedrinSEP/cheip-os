@@ -3,7 +3,7 @@
 //! turned on the board), the picture is turned upright here before it goes
 //! to the interface, to the photo or to the video file.
 //!
-//! Preview: 1280x960 frames, turned, to an appsink in RGBA.
+//! Preview: negotiated RGBA frames, turned, to an appsink in RGBA.
 //! Photo: the preview stops, the camera runs once more at the sensor's full
 //! size for a few frames (the exposure settles), the last one is saved as
 //! JPEG in ~/Pictures.
@@ -428,7 +428,7 @@ mod real {
             let pipe = gst::Pipeline::new();
             let src = source(cam)?;
             let caps = make("capsfilter")?;
-            caps.set_property("caps", rgba_caps(1280, 960));
+            caps.set_property("caps", gst::Caps::builder("video/x-raw").field("format", "RGBA").build());
             let sink = appsink(move |w, h, data| {
                 let (w, h, data) = turn(w, h, data, rot, mirror);
                 let (zw, zh, zdata) = super::apply_zoom_rgba(w, h, data, super::zoom());
