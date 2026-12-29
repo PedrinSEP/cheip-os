@@ -51,8 +51,11 @@ struct Wl {
     windows: HashMap<String, u32>,
     /// launched, window not there yet
     pending: Option<String>,
+    /// shown, or None when none is
     shown: Option<u32>,
     android_shown: bool,
+    /// Single Wayland window id used by Waydroid when multi_windows=false
+    android_win_id: Option<u32>,
 }
 
 thread_local! {
@@ -153,7 +156,12 @@ pub fn ensure_android() {
         .stdout(out.map(std::process::Stdio::from).unwrap_or_else(std::process::Stdio::null))
         .stderr(err.map(std::process::Stdio::from).unwrap_or_else(std::process::Stdio::null))
         .spawn();
-    std::thread::sleep(std::time::Duration::from_secs(8));
+    for _ in 0..10 {
+        if android_session() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
 }
 
 static SOCKET: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
@@ -293,21 +301,49 @@ fn android_launch(socket: String, pkg: String) {
             std::thread::sleep(std::time::Duration::from_secs(40));
             crate::system::helper(&["android", "slim"]);
         });
-        // "waydroid app launch" is Python: retried slowly, the first one
-        // usually works once Android is up
-        for _ in 0..10 {
+        // "waydroid app launch" is Python: check exit status and back off briefly
+        let delays = [1u64, 2, 3, 5];
+        for attempt in 0..10 {
             let opened = WAITING.with_pending(|p| p.as_deref() != Some(pkg.as_str()));
             if opened {
                 return;
             }
-            let _ = std::process::Command::new("waydroid")
+            let ok = std::process::Command::new("waydroid")
                 .args(["app", "launch", &pkg])
                 .env("WAYLAND_DISPLAY", &socket)
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
-                .status();
-            std::thread::sleep(std::time::Duration::from_secs(12));
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+            if ok {
+                let pkg_ui = pkg.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    let Some(ui) = crate::controller::ui_handle() else { return };
+                    let g = ui.global::<Shell>();
+                    let mut show_id = None;
+                    WL.with(|w| {
+                        let mut w = w.borrow_mut();
+                        if let Some(id) = w.android_win_id {
+                            if w.pending.as_deref() == Some(pkg_ui.as_str()) {
+                                w.windows.insert(pkg_ui.clone(), id);
+                                w.pending = None;
+                                WAITING.set(None);
+                                if g.get_app_open() && g.get_app_id().as_str() == pkg_ui {
+                                    w.shown = Some(id);
+                                    show_id = Some(id);
+                                }
+                            }
+                        }
+                    });
+                    if let Some(id) = show_id {
+                        send(ToWl::Show(Some(id)));
+                    }
+                });
+            }
+            let wait = delays[attempt.min(delays.len() - 1)];
+            std::thread::sleep(std::time::Duration::from_secs(wait));
         }
     });
 }
@@ -445,6 +481,9 @@ fn on_event(ui: &AppWindow, ev: ToUi) {
                 let mut w = w.borrow_mut();
                 // which shell app this window belongs to
                 let lower = app_id.to_lowercase();
+                if lower == "waydroid" {
+                    w.android_win_id = Some(id);
+                }
                 let app = APPS
                     .iter()
                     .find(|(_, _, a)| lower.contains(a))
@@ -455,7 +494,14 @@ fn on_event(ui: &AppWindow, ev: ToUi) {
                     // in the background is the browser, not the app being
                     // opened (0.5.6: K-9 Mail showed the browser)
                     .or_else(|| if lower.is_empty() { PRELOAD.lock().ok().and_then(|mut p| p.take()).map(|a| a.to_string()) } else { None })
-                    .or_else(|| w.pending.clone().filter(|p| lower.is_empty() || !p.contains('.') || lower.contains(&p.to_lowercase())));
+                    .or_else(|| {
+                        w.pending.clone().filter(|p| {
+                            lower.is_empty()
+                                || !p.contains('.')
+                                || lower.contains(&p.to_lowercase())
+                                || (lower == "waydroid" && !p.starts_with("linux."))
+                        })
+                    });
                 if let Some(app) = app {
                     if !w.windows.contains_key(&app) {
                         w.windows.insert(app.clone(), id);
@@ -664,6 +710,9 @@ fn on_event(ui: &AppWindow, ev: ToUi) {
             let mut was_shown = false;
             WL.with(|w| {
                 let mut w = w.borrow_mut();
+                if w.android_win_id == Some(id) {
+                    w.android_win_id = None;
+                }
                 w.windows.retain(|_, v| *v != id);
                 if w.shown == Some(id) {
                     w.shown = None;
@@ -696,15 +745,11 @@ pub fn open(ui: &AppWindow, app: &str, android: bool) {
         g.set_wl_app(false);
         return;
     };
-    // One Android app at a time: the others stop (their memory back). Two
-    // or three at once filled the 738 MB and Android stopped answering
-    // touches (04/12)
-    // a window kept from before while Android sleeps: wake it, or the app
-    // shows its last picture and never answers a touch
-    if android && ANDROID_FROZEN.load(Ordering::Relaxed) {
-        std::thread::spawn(|| android_freeze(false));
-    }
-    if android {
+    // One Android app at a time only under tight memory (< 1 GB available):
+    // on 6 GB devices, keep sibling Android apps warm instead of killing them
+    // on every switch. Unfreeze happens synchronously on the launch thread
+    // behind FREEZE_LOCK so it never races with waydroid app launch.
+    if android && mem_available_mb() < 1024 {
         let others = crate::controller::other_android_apps(app);
         if !others.is_empty() {
             for o in &others {
@@ -726,10 +771,26 @@ pub fn open(ui: &AppWindow, app: &str, android: bool) {
     let Some(socket) = socket else { return };
     match win {
         Some(id) => {
+            if android && ANDROID_FROZEN.load(Ordering::Relaxed) {
+                std::thread::spawn(|| android_freeze(false));
+            }
             pause_app(app, false);
             BG_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             WL.with(|w| w.borrow_mut().shown = Some(id));
             send(ToWl::Show(Some(id)));
+            if android && WL.with(|w| w.borrow().android_win_id == Some(id)) {
+                let pkg = app.to_string();
+                let sock = socket.clone();
+                std::thread::spawn(move || {
+                    let _ = std::process::Command::new("waydroid")
+                        .args(["app", "launch", &pkg])
+                        .env("WAYLAND_DISPLAY", &sock)
+                        .stdin(std::process::Stdio::null())
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null())
+                        .status();
+                });
+            }
         }
         None => {
             // 0.6.24: a browser started in standby and paused before its
@@ -776,8 +837,10 @@ thread_local! {
 
 /// Android frozen (lxc freezer): no CPU at all, memory free to go to swap
 static ANDROID_FROZEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static FREEZE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn android_freeze(freeze: bool) {
+    let _guard = FREEZE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     ANDROID_FROZEN.store(freeze, Ordering::Relaxed);
     crate::system::helper(&["android", if freeze { "freeze" } else { "unfreeze" }]);
 }
@@ -790,14 +853,18 @@ fn android_sleep_empty() {
     // an Android app opened again while this was on its way (closing apps
     // takes seconds): Android stays awake. It froze under a reopened NewPipe,
     // which showed its first screen and never answered a touch (05/12)
-    if ANDROID_SHOWN.load(Ordering::Relaxed) || android_pending() {
-        return;
-    }
-    ANDROID_FROZEN.store(true, Ordering::Relaxed);
-    crate::system::helper(&["android", "freeze"]);
-    if ANDROID_SHOWN.load(Ordering::Relaxed) || android_pending() {
-        android_freeze(false);
-        return;
+    {
+        let _guard = FREEZE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if ANDROID_SHOWN.load(Ordering::Relaxed) || android_pending() {
+            return;
+        }
+        ANDROID_FROZEN.store(true, Ordering::Relaxed);
+        crate::system::helper(&["android", "freeze"]);
+        if ANDROID_SHOWN.load(Ordering::Relaxed) || android_pending() {
+            ANDROID_FROZEN.store(false, Ordering::Relaxed);
+            crate::system::helper(&["android", "unfreeze"]);
+            return;
+        }
     }
     // its memory into the compressed swap only after 3 minutes asleep: done
     // at once, every return to an Android app had to unpack all of it and
