@@ -441,6 +441,10 @@ pub fn start(ui: &AppWindow) {
                 HOOK_OWNS.with(|h| h.set(true));
                 FINGERS.with(|f| f.set(1 << first));
                 send_shown(|id| ToWl::Touch { id, kind: 0, slot: first, x: x as f64, y: y as f64, time: TOUCH_TIME.with(|t| t.get()) });
+                send(ToWl::TouchFrame);
+            } else if kind == 2 {
+                // Edge gesture / cancel swallowed hook UP: clear active slots
+                release_all_touches();
             }
             return;
         }
@@ -469,6 +473,26 @@ fn send_shown(f: impl FnOnce(u32) -> ToWl) {
     let id = WL.with(|w| w.borrow().shown);
     if let Some(id) = id {
         send(f(id));
+    }
+}
+
+/// Release any active multitouch slots so Android never keeps a stuck ripple
+/// after an edge gesture or app switch swallows the hook's UP event.
+fn release_all_touches() {
+    let mask = FINGERS.with(|f| {
+        let m = f.get();
+        f.set(0);
+        m
+    });
+    HOOK_OWNS.with(|h| h.set(false));
+    if mask != 0 {
+        let time = crate::wl::now_ms();
+        for slot in 0..32u32 {
+            if (mask & (1u32 << slot)) != 0 {
+                send_shown(|id| ToWl::Touch { id, kind: 2, slot: slot as i32, x: 0.0, y: 0.0, time });
+            }
+        }
+        send(ToWl::TouchFrame);
     }
 }
 
@@ -771,9 +795,7 @@ pub fn open(ui: &AppWindow, app: &str, android: bool) {
     let Some(socket) = socket else { return };
     match win {
         Some(id) => {
-            if android && ANDROID_FROZEN.load(Ordering::Relaxed) {
-                std::thread::spawn(|| android_freeze(false));
-            }
+            let was_frozen = android && ANDROID_FROZEN.load(Ordering::Relaxed);
             pause_app(app, false);
             BG_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             WL.with(|w| w.borrow_mut().shown = Some(id));
@@ -782,6 +804,9 @@ pub fn open(ui: &AppWindow, app: &str, android: bool) {
                 let pkg = app.to_string();
                 let sock = socket.clone();
                 std::thread::spawn(move || {
+                    if was_frozen {
+                        android_freeze(false);
+                    }
                     let _ = std::process::Command::new("waydroid")
                         .args(["app", "launch", &pkg])
                         .env("WAYLAND_DISPLAY", &sock)
@@ -790,6 +815,8 @@ pub fn open(ui: &AppWindow, app: &str, android: bool) {
                         .stderr(std::process::Stdio::null())
                         .status();
                 });
+            } else if was_frozen {
+                std::thread::spawn(|| android_freeze(false));
             }
         }
         None => {
@@ -808,7 +835,7 @@ pub fn open(ui: &AppWindow, app: &str, android: bool) {
                 WAITING.set(Some(app.to_string()));
                 // the browser in the background holds 400 MB of the 738:
                 // closed (its tabs are saved) so Android has room to start
-                if !android_session() {
+                if !android_session() && mem_available_mb() < 1024 {
                     kill_app("browser");
                 }
                 android_launch(socket, app.to_string());
@@ -1054,7 +1081,7 @@ mod ended_tests {
     }
 }
 
-fn mem_available_mb() -> u64 {
+pub fn mem_available_mb() -> u64 {
     std::fs::read_to_string("/proc/meminfo")
         .ok()
         .and_then(|m| m.lines().find(|l| l.starts_with("MemAvailable:")).and_then(|l| l.split_whitespace().nth(1)?.parse::<u64>().ok()))
@@ -1502,21 +1529,25 @@ pub fn hide(ui: &AppWindow) {
             // app in front (it shared the 738 MB with a busy Android, 04/12)
             std::thread::sleep(std::time::Duration::from_secs(8));
             if !ANDROID_SHOWN.load(Ordering::Relaxed) && !android_pending() && android_session() && !ANDROID_FROZEN.load(Ordering::Relaxed) {
-                // the apps stay (frozen with Android, back as they were) unless
-                // graphics memory is short: then they stop and free it
-                let short = gpu_free_mb().map(|f| f < 40).unwrap_or(true);
-                let apps = if short { apps } else { Vec::new() };
-                for p in &apps {
-                    crate::system::helper(&["android", "force-stop", p]);
-                }
-                let _ = slint::invoke_from_event_loop(move || {
+                // Only force-stop background Android apps or freeze the
+                // container when RAM/VRAM is actually tight (< 1 GB available).
+                // On Mali-G76 (no msm.vram), gpu_free_mb() returns None.
+                let low_ram = mem_available_mb() < 1024;
+                if low_ram {
+                    let short = gpu_free_mb().map(|f| f < 40).unwrap_or(false);
+                    let apps = if short { apps } else { Vec::new() };
                     for p in &apps {
-                        crate::ctl_mem::mark_killed(p);
+                        crate::system::helper(&["android", "force-stop", p]);
                     }
-                });
-                if !kept {
-                    eprintln!("android: nothing on screen for 8 s, Android frozen");
-                    android_sleep_empty();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        for p in &apps {
+                            crate::ctl_mem::mark_killed(p);
+                        }
+                    });
+                    if !kept {
+                        eprintln!("android: nothing on screen for 8 s, Android frozen");
+                        android_sleep_empty();
+                    }
                 }
             }
         });
@@ -1531,6 +1562,7 @@ pub fn hide(ui: &AppWindow) {
         std::thread::sleep(std::time::Duration::from_secs(2));
         trim_background_apps();
     });
+    release_all_touches();
     WL.with(|w| w.borrow_mut().shown = None);
     send(ToWl::Show(None));
     g.set_wl_kb(false);
@@ -1961,6 +1993,7 @@ pub fn screen(ui: &AppWindow, on: bool) {
             }
         }
     } else if shown.is_some() {
+        release_all_touches();
         WL.with(|w| w.borrow_mut().shown = None);
         send(ToWl::Show(None));
     }

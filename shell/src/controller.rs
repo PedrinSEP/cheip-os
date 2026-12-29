@@ -990,9 +990,10 @@ fn standby_clean() {
         return;
     }
     let keep = standby_keep(&s);
-    // an Android app still opening (Android starting): nothing is closed
+    // an Android app still opening (Android starting): nothing is closed.
+    // On devices with >= 1 GB free RAM, keep apps warm across screen-off.
     #[cfg(feature = "native")]
-    if crate::ctl_wl::android_pending() {
+    if crate::ctl_wl::android_pending() || crate::ctl_wl::mem_available_mb() >= 1024 {
         return;
     }
     #[cfg(feature = "native")]
